@@ -3,7 +3,7 @@ defmodule Membrane.WebRTC.ExWebRTCUtils do
 
   alias ExWebRTC.RTPCodecParameters
 
-  @type codec :: :opus | :h264 | :vp8
+  @type codec :: :opus | :h264 | :vp8 | :av1 | :h265
   @type codec_or_codecs :: codec() | [codec()]
 
   @spec codec_params(codec_or_codecs()) :: [RTPCodecParameters.t()]
@@ -59,6 +59,16 @@ defmodule Membrane.WebRTC.ExWebRTCUtils do
     ]
   end
 
+  def codec_params(:h265) do
+    [
+      %RTPCodecParameters{
+        payload_type: 116,
+        mime_type: "video/H265",
+        clock_rate: codec_clock_rate(:h265)
+      }
+    ]
+  end
+
   def codec_params(codecs) when is_list(codecs) do
     codecs |> Enum.flat_map(&codec_params/1)
   end
@@ -68,6 +78,7 @@ defmodule Membrane.WebRTC.ExWebRTCUtils do
   def codec_clock_rate(:vp8), do: 90_000
   def codec_clock_rate(:h264), do: 90_000
   def codec_clock_rate(:av1), do: 90_000
+  def codec_clock_rate(:h265), do: 90_000
 
   def codec_clock_rate(codecs) when is_list(codecs) do
     cond do
@@ -79,7 +90,7 @@ defmodule Membrane.WebRTC.ExWebRTCUtils do
     end
   end
 
-  @spec get_video_codecs_from_sdp(ExWebRTC.SessionDescription.t()) :: [:h264 | :vp8 | :av1]
+  @spec get_video_codecs_from_sdp(ExWebRTC.SessionDescription.t()) :: [:h264 | :vp8 | :av1 | :h265]
   def get_video_codecs_from_sdp(%ExWebRTC.SessionDescription{sdp: sdp}) do
     ex_sdp = ExSDP.parse!(sdp)
 
@@ -92,6 +103,7 @@ defmodule Membrane.WebRTC.ExWebRTCUtils do
       %ExSDP.Attribute.RTPMapping{encoding: "H264"} -> [:h264]
       %ExSDP.Attribute.RTPMapping{encoding: "VP8"} -> [:vp8]
       %ExSDP.Attribute.RTPMapping{encoding: "AV1"} -> [:av1]
+      %ExSDP.Attribute.RTPMapping{encoding: "H265"} -> [:h265]
       _attribute -> []
     end)
     |> Enum.uniq()
