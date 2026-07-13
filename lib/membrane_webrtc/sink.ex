@@ -225,7 +225,7 @@ defmodule Membrane.WebRTC.Sink do
 
   @impl true
   def handle_child_notification({type, _content} = notification, :webrtc, _ctx, state)
-      when type in [:new_tracks, :negotiated_video_codecs] do
+      when type in [:new_tracks, :negotiated_video_codecs, :video_track_rejected] do
     {[notify_parent: notification], state}
   end
 

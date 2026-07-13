@@ -38,6 +38,7 @@ defmodule Membrane.WebRTC.ExWebRTCSink do
      %{
        pc: nil,
        input_tracks: %{},
+       rejected_pads: MapSet.new(),
        queued_tracks: Enum.map(opts.tracks, &%{kind: &1, notify: false}),
        negotiating_tracks: [],
        negotiated_tracks: [],
@@ -127,53 +128,61 @@ defmodule Membrane.WebRTC.ExWebRTCSink do
   def handle_start_of_stream(pad, ctx, state) do
     case ctx.pads[pad].options do
       %{kind: :audio} ->
-        :ok
+        {[], state}
 
       %{kind: :video, codec: nil} ->
-        transceiver = get_transceiver(state, pad)
-        supported_video_codecs = transceiver.codecs
+        case get_transceiver(state, pad) do
+          nil ->
+            reject_video_pad(pad, :no_video_transceiver, state)
 
-        if length(supported_video_codecs) > 1 do
-          raise """
-          Cannot determine the video codec of the stream. It's necessary, as multiple video codecs \
-          have been negotiated. This error might be caused by passing `Membrane.RTP` to \
-          `Membrane.WebRTC.Sink` and allowing to negotiate more than one video codec at the same \
-          time.
-          Negotiated video codecs: #{inspect(supported_video_codecs, pretty: true)}
-          """
+          %{codecs: supported_video_codecs} when length(supported_video_codecs) > 1 ->
+            raise """
+            Cannot determine the video codec of the stream. It's necessary, as multiple video codecs \
+            have been negotiated. This error might be caused by passing `Membrane.RTP` to \
+            `Membrane.WebRTC.Sink` and allowing to negotiate more than one video codec at the same \
+            time.
+            Negotiated video codecs: #{inspect(supported_video_codecs, pretty: true)}
+            """
+
+          _transceiver ->
+            {[], state}
         end
 
-        :ok
-
       %{kind: :video, codec: codec} ->
-        :ok = set_pc_sender_video_codec(state, pad, codec)
+        case set_pc_sender_video_codec(state, pad, codec) do
+          :ok -> {[], state}
+          {:error, reason} -> reject_video_pad(pad, reason, state)
+        end
     end
+  end
 
-    {[], state}
+  # The remote peer refused the video m-line (e.g. it doesn't support the
+  # offered codec), so the PeerConnection no longer has a matching transceiver.
+  # Raising here would take the whole pipeline down for a single incompatible
+  # viewer — instead mark the pad rejected (its buffers are dropped) and let
+  # the parent decide what to do with the notification.
+  defp reject_video_pad(pad, reason, state) do
+    Membrane.Logger.warning(
+      "Video track on pad #{inspect(pad)} was rejected by the remote peer " <>
+        "(#{inspect(reason)}). Dropping its buffers; audio and other tracks continue."
+    )
+
+    state = Map.update!(state, :rejected_pads, &MapSet.put(&1, pad))
+    {[notify_parent: {:video_track_rejected, reason}], state}
   end
 
   defp set_pc_sender_video_codec(state, pad, codec) when codec in [:vp8, :h264, :av1, :h265] do
     mime_type = mime_type_from_codec(codec)
-    transceiver = get_transceiver(state, pad)
 
-    if transceiver == nil do
-      raise """
-      Pad with `kind: :video` was linked, but #{inspect(PeerConnection)} doesn't have any video \
-      transceiver.
-      """
+    with {:transceiver, transceiver} when transceiver != nil <-
+           {:transceiver, get_transceiver(state, pad)},
+         {:codec, selected_codec} when selected_codec != nil <-
+           {:codec, Enum.find(transceiver.codecs, &(&1.mime_type == mime_type))} do
+      PeerConnection.set_sender_codec(state.pc, transceiver.sender.id, selected_codec)
+    else
+      {:transceiver, nil} -> {:error, :no_video_transceiver}
+      {:codec, nil} -> {:error, {:codec_not_negotiated, codec}}
     end
-
-    selected_codec =
-      transceiver.codecs
-      |> Enum.find(&(&1.mime_type == mime_type))
-
-    if selected_codec == nil do
-      raise """
-      Cannot select codec #{inspect(codec)} with video transceiver #{inspect(transceiver)}
-      """
-    end
-
-    :ok = PeerConnection.set_sender_codec(state.pc, transceiver.sender.id, selected_codec)
   end
 
   defp get_transceiver(state, pad) do
@@ -186,8 +195,11 @@ defmodule Membrane.WebRTC.ExWebRTCSink do
 
   @impl true
   def handle_buffer(pad, buffer, _ctx, state) do
-    state = send_buffer(pad, buffer, state)
-    {[], state}
+    if MapSet.member?(state.rejected_pads, pad) do
+      {[], state}
+    else
+      {[], send_buffer(pad, buffer, state)}
+    end
   end
 
   @impl true
